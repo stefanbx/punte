@@ -35,6 +35,7 @@ import 'package:webview_flutter/webview_flutter.dart';  // render relay-fetched 
 import 'body.dart';
 import 'wallet.dart';
 import 'mesh.dart';
+import 'growth.dart';      // invite text + feedback link (growth plan #11, #13)
 import 'ledger_discovery.dart';
 import 'anchored_recovery.dart'; // A2 recovery screen — only reachable behind kAnchoredEnabled
 import 'anchored_viewer.dart';   // B3 content viewer — only reachable behind kAnchoredEnabled
@@ -6261,6 +6262,29 @@ class _FeedScreenState extends State<FeedScreen> with WidgetsBindingObserver {
                   return;
                 }
                 _showUpdates();
+              },
+            ),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.person_add_alt, color: kText, size: 20),
+              title: const Text('Invite friends', style: TextStyle(color: kText, fontWeight: FontWeight.w700, fontSize: 15)),
+              subtitle: const Text('share the download link · your handle', style: TextStyle(color: kDim, fontSize: 12)),
+              trailing: const Icon(Icons.chevron_right, color: kDim),
+              onTap: () {
+                Navigator.pop(ctx);
+                Share.share(inviteText(handle: _handle), subject: 'Join me on Punte');
+              },
+            ),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.feedback_outlined, color: kText, size: 20),
+              title: const Text('Send feedback', style: TextStyle(color: kText, fontWeight: FontWeight.w700, fontSize: 15)),
+              subtitle: const Text('report a bug or an idea · opens the public issue page', style: TextStyle(color: kDim, fontSize: 12)),
+              trailing: const Icon(Icons.open_in_new, color: kDim, size: 18),
+              onTap: () {
+                Navigator.pop(ctx);
+                // Only the version and the platform go into the URL — no account, no handle.
+                openLink(feedbackIssueUrl(version: kAppVersion, platform: kIsWeb ? 'web' : Platform.operatingSystem));
               },
             ),
             if (kAnchoredEnabled)

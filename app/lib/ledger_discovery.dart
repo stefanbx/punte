@@ -4,6 +4,8 @@
 // user's saved list) is dead, the app re-derives a working one from the Nano mainnet — a data source
 // no single party can take offline.
 //
+// The Zare browser (~/sovereign-browser, lib/relay_set.dart) carries a copy of this class: change both.
+//
 // Scheme — mirrors backend/xc_common.py byte-for-byte:
 //   * Relays/nodes "check in" by sending 1 raw of dust to a small set of KEYLESS rendezvous accounts.
 //   * Each announces its own URL on its own chain, packed as ASCII into a 32-byte block `link`,
