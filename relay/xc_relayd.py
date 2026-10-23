@@ -1572,6 +1572,69 @@ except Exception:
 # is folded into every signed poll/reply, binding the auth to THIS entry.
 HUB = xc_tunnel.EntryHub(xc, SELF) if (xc_tunnel is not None and xc is not None) else None
 
+# --- read-only ledger RPC for discovery (POST /rpc) ---------------------------------------------------
+# Relays are found on the XNO ledger, but a client reads the ledger through public RPC proxies. If those
+# are blocked or down, discovery is blind. So a relay also answers the FOUR read calls discovery needs,
+# through its own XC_NANO_RPC (and that list's public fallbacks). Nothing else passes: no writes, no
+# `process`, no `work_generate`, no unknown keys — each value is checked and the request is rebuilt from
+# the checked values only. Answers are cached a few seconds (discovery data changes slowly) and the per-IP
+# throttle of every POST applies. A relay can lie in an answer; clients use relays as the LAST source and
+# verify every page anyway. Off with XC_RELAY_RPC=0.
+RELAY_RPC = os.environ.get('XC_RELAY_RPC', '1') != '0'
+RPC_COUNT_MAX = 300
+_RPC_ALLOWED = {
+    'receivable': ('account', 'count', 'source', 'include_only_confirmed'),
+    'account_history': ('account', 'count'),
+    'account_info': ('account',),
+    'block_info': ('hash', 'json_block'),
+}
+_RPC_ACCOUNT_RE = None
+
+def rpc_proxy_check(body):
+    # Validate one discovery RPC request. Returns (request, '') with the clean request to forward, or
+    # (None, reason). Pure (no I/O), so a test runs it directly.
+    import re as _re
+    global _RPC_ACCOUNT_RE
+    if _RPC_ACCOUNT_RE is None:
+        _RPC_ACCOUNT_RE = _re.compile(r'^(nano|xrb)_[13][13456789abcdefghijkmnopqrstuwxyz]{59}$')
+    if not isinstance(body, dict):
+        return None, 'body must be a JSON object'
+    action = body.get('action')
+    if action not in _RPC_ALLOWED:
+        return None, 'action not allowed'
+    allowed = _RPC_ALLOWED[action]
+    extra = [k for k in body if k != 'action' and k not in allowed]
+    if extra:
+        return None, 'unknown field: %s' % str(extra[0])[:40]
+    out = {'action': action}
+    for k in allowed:
+        if k not in body:
+            continue
+        v = body[k]
+        if k == 'account':
+            if not isinstance(v, str) or not _RPC_ACCOUNT_RE.match(v):
+                return None, 'bad account'
+        elif k == 'hash':
+            if not isinstance(v, str) or not _re.fullmatch(r'[0-9A-Fa-f]{64}', v):
+                return None, 'bad hash'
+        elif k == 'count':
+            try:
+                n = int(v)
+            except (TypeError, ValueError):
+                return None, 'bad count'
+            if n < 1 or n > RPC_COUNT_MAX:
+                return None, 'count must be 1..%d' % RPC_COUNT_MAX
+            v = str(n)
+        else:                                       # source / include_only_confirmed / json_block
+            v = str(v).lower()
+            if v not in ('true', 'false'):
+                return None, 'bad %s' % k
+        out[k] = v
+    need = 'hash' if action == 'block_info' else 'account'
+    if need not in out:
+        return None, 'missing %s' % need
+    return out, ''
+
 def relay_caps():
     # Capabilities this relay advertises on /relays, so peers/home-relays can DISCOVER what it offers.
     # 't1' = it can serve as a mesh-tunnel ENTRY node. Advertised whenever the hub is up and this relay
@@ -1581,6 +1644,8 @@ def relay_caps():
     caps = []
     if HUB is not None and not globals().get('_MESH_CLIENT', False):
         caps.append(xc_tunnel.ENTRY_CAP)
+    if RELAY_RPC and xc is not None:
+        caps.append('rpc1')                          # answers the read-only discovery RPC on POST /rpc
     return caps
 
 def relay_type():
@@ -2355,6 +2420,21 @@ class H(BaseHTTPRequestHandler):
         if n < 0 or n > limit:
             self._send(413, '{"ok":false,"error":"body too large"}'); return
         raw = self.rfile.read(n) if n else b'{}'
+        if self.path.startswith('/rpc'):             # a READ: answered before mark_dirty, stores nothing
+            if not RELAY_RPC or xc is None:
+                self._send(404, '{"error":"rpc not offered"}'); return
+            try:
+                body = json.loads(raw)
+            except Exception:
+                self._send(400, '{"error":"bad json"}'); return
+            req, why = rpc_proxy_check(body)
+            if req is None:
+                self._send(400, json.dumps({'error': why})); return
+            try:
+                self._send(200, json.dumps(xc.rpc_cached(req, ttl=20.0)))
+            except Exception:
+                self._send(502, '{"error":"ledger unreachable"}')
+            return
         mark_dirty()                                 # any accepted write flushes within ≤5s (see _autosave)
         if self.path.startswith('/push'):
             try:
