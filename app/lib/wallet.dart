@@ -92,6 +92,13 @@ class NanoWallet {
     return NanoWallet(_hexOfBytes(cs));
   }
 
+  /// The separate account holding one test currency (see currency.dart), restorable from this same seed.
+  /// Separate so an ordinary tip or send can never spend the XNO a currency balance rides on.
+  NanoWallet currencyWallet(int isoCode) => NanoWallet(_hexOfBytes(Blake2b.digest256([
+        _bytesOfHex(seed),
+        Uint8List.fromList(utf8.encode('punte-test-currency:$isoCode')),
+      ])));
+
   // ---- canonical message builders (must match the node's helpers exactly) ----
   // Unambiguous signing preimage — the exact mirror of the node's xc_common.sig_canon (issue #2):
   // a domain+type tag so a signature for one message type can't be replayed as another, and each

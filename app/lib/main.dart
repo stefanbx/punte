@@ -35,6 +35,8 @@ import 'package:webview_flutter/webview_flutter.dart';  // render relay-fetched 
 import 'body.dart';
 import 'wallet.dart';
 import 'mesh.dart';
+import 'currency.dart';
+import 'currency_screen.dart'; // test currencies — only reachable when a build names kTestIssuer
 import 'growth.dart';      // invite text + feedback link (growth plan #11, #13)
 import 'ledger_discovery.dart';
 import 'anchored_recovery.dart'; // A2 recovery screen — only reachable behind kAnchoredEnabled
@@ -5956,6 +5958,16 @@ class _FeedScreenState extends State<FeedScreen> with WidgetsBindingObserver {
     );
   }
 
+  // One per wallet for the app's lifetime: it remembers what it already checked, and serialises sends.
+  static CurrencyWallet? _currencies;
+  CurrencyWallet _currencyWallet() {
+    final w = gWallet!;
+    if (_currencies?.main.account != w.account) {
+      _currencies = CurrencyWallet(w, CurrencyLedger(RpcLedger(), kTestIssuer), Api.blockProcess);
+    }
+    return _currencies!;
+  }
+
   void _showWallet() {
     bool reveal = false;
     String seed = '';
@@ -6287,6 +6299,25 @@ class _FeedScreenState extends State<FeedScreen> with WidgetsBindingObserver {
                 openLink(feedbackIssueUrl(version: kAppVersion, platform: kIsWeb ? 'web' : Platform.operatingSystem));
               },
             ),
+            // Android/iOS only: block signing (signStateBlock) goes through nanodart, which can't run on the web
+            if (kTestIssuer.isNotEmpty && !kIsWeb && gWallet != null)
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.currency_exchange, color: kText, size: 20),
+                title: const Text('Test currencies', style: TextStyle(color: kText, fontWeight: FontWeight.w700, fontSize: 15)),
+                subtitle: const Text('tEUR · tUSD · tRON · worth nothing', style: TextStyle(color: kDim, fontSize: 12)),
+                trailing: const Icon(Icons.chevron_right, color: kDim),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  Navigator.push(context, MaterialPageRoute(builder: (_) => CurrencyScreen(
+                        wallet: _currencyWallet(),
+                        scan: (c) => Navigator.of(c).push<String>(MaterialPageRoute(
+                            builder: (_) => QRScanScreen(
+                                title: 'Scan a test payment code',
+                                pick: (raw) => parsePayCode(raw) == null ? null : raw.trim()))),
+                      )));
+                },
+              ),
             if (kAnchoredEnabled)
               ListTile(
                 contentPadding: EdgeInsets.zero,
@@ -10907,10 +10938,12 @@ String? _nanoFrom(String raw) {
   return (s.startsWith('nano_') && s.length >= 60) ? s : null;
 }
 
-/// Full-screen camera QR scanner. Pops with the first Nano address it sees. The OS asks for camera
+/// Full-screen camera QR scanner. Pops with the first Nano address it sees (or whatever [pick] accepts). The OS asks for camera
 /// permission on first use (mobile_scanner handles the prompt); denial just returns nothing.
 class QRScanScreen extends StatefulWidget {
-  const QRScanScreen({super.key});
+  final String title;
+  final String? Function(String raw) pick;
+  const QRScanScreen({super.key, this.title = 'Scan a Nano address', this.pick = _nanoFrom});
   @override
   State<QRScanScreen> createState() => _QRScanScreenState();
 }
@@ -10928,7 +10961,7 @@ class _QRScanScreenState extends State<QRScanScreen> {
   void _onDetect(BarcodeCapture capture) {
     if (_done) return;
     for (final b in capture.barcodes) {
-      final addr = _nanoFrom(b.rawValue ?? '');
+      final addr = widget.pick(b.rawValue ?? '');
       if (addr != null) {
         _done = true;
         Navigator.of(context).pop(addr);
@@ -10944,7 +10977,7 @@ class _QRScanScreenState extends State<QRScanScreen> {
       appBar: AppBar(
         backgroundColor: Colors.black,
         foregroundColor: Colors.white,
-        title: const Text('Scan a Nano address', style: TextStyle(fontSize: 15)),
+        title: Text(widget.title, style: const TextStyle(fontSize: 15)),
         actions: [
           IconButton(
             icon: const Icon(Icons.flash_on),
