@@ -1,0 +1,10 @@
+# Only what the exchange server needs, so it builds with plain Dart (no Flutter). Keep versions in step
+# with app/pubspec.lock: signing must behave exactly as it does in the app.
+name: punte
+publish_to: none
+environment:
+  sdk: ^3.12.2
+dependencies:
+  http: 1.6.0
+  nanodart: 2.0.0
+  pinenacl: 0.6.0

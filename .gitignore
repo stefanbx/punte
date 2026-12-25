@@ -31,3 +31,6 @@ relay/work/nano_work_cl
 
 # Claude Code local worktrees / session dirs
 .claude/worktrees/
+
+# the test exchange till key (docs/TEST-EXCHANGE.md)
+till.key

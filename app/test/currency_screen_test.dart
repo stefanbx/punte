@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:punte/currency.dart';
 import 'package:punte/currency_screen.dart';
+import 'package:punte/exchange.dart';
 import 'package:punte/wallet.dart';
 
 class _StubWallet implements CurrencyWallet {
@@ -33,7 +34,60 @@ class _StubWallet implements CurrencyWallet {
   dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);
 }
 
+class _StubExchange implements ExchangeClient {
+  final accepted = <Quote>[];
+  String state = 'paid';
+  @override
+  Future<Quote> quote(TestCurrency from, TestCurrency to, int cents) async =>
+      Quote(from, to, cents, cents * 5, 'x', const Duration(seconds: 30));
+  @override
+  Future<String> accept(Quote q) async { accepted.add(q); return 'h'; }
+  @override
+  Future<SwapStatus> status(String payment) async => SwapStatus(state, 'No stock.');
+  @override
+  dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);
+}
+
 void main() {
+  testWidgets('no Exchange button unless the build names an exchange', (t) async {
+    await t.pumpWidget(MaterialApp(home: CurrencyScreen(wallet: _StubWallet())));
+    await t.pumpAndSettle();
+    expect(find.text('Exchange'), findsNothing);
+  });
+
+  for (final state in ['paid', 'refunded']) {
+    testWidgets('exchange: price first, then pay; changing the amount drops the price ($state)', (t) async {
+      final x = _StubExchange()..state = state;
+      t.view.physicalSize = const Size(1200, 3000);
+      addTearDown(t.view.reset);
+      await t.pumpWidget(MaterialApp(home: CurrencyScreen(wallet: _StubWallet(), exchange: x)));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Exchange'));
+      await t.pumpAndSettle();
+      await t.enterText(find.byKey(const Key('swap-amount')), '99');
+      await t.tap(find.text('Get price'));
+      await t.pumpAndSettle();
+      expect(find.text('You have 50.00 tEUR.'), findsOneWidget);
+      await t.enterText(find.byKey(const Key('swap-amount')), '10');
+      await t.tap(find.text('Get price'));
+      await t.pump();
+      await t.pump();
+      expect(find.textContaining('You get 50.00 tUSD'), findsOneWidget);
+      await t.enterText(find.byKey(const Key('swap-amount')), '11');
+      await t.pump();
+      expect(find.textContaining('You get'), findsNothing);
+      await t.tap(find.text('Get price'));
+      await t.pump();
+      await t.pump();
+      await t.tap(find.text('Exchange now'));
+      await t.pump();
+      expect(x.accepted.single.pay, 1100);
+      await t.pump(const Duration(seconds: 3));
+      await t.pump();
+      expect(find.textContaining(state == 'paid' ? 'You received 55.00 tUSD' : 'Refunded. No stock.'), findsOneWidget);
+    });
+  }
+
   testWidgets('shows checked balances, flags fakes, and drops a balance it cannot re-check', (t) async {
     final w = _StubWallet();
     await t.pumpWidget(MaterialApp(home: CurrencyScreen(wallet: w)));

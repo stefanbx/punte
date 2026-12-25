@@ -36,6 +36,7 @@ import 'body.dart';
 import 'wallet.dart';
 import 'mesh.dart';
 import 'currency.dart';
+import 'exchange.dart';
 import 'currency_screen.dart'; // test currencies — only reachable when a build names kTestIssuer
 import 'growth.dart';      // invite text + feedback link (growth plan #11, #13)
 import 'ledger_discovery.dart';
@@ -6311,6 +6312,7 @@ class _FeedScreenState extends State<FeedScreen> with WidgetsBindingObserver {
                   Navigator.pop(ctx);
                   Navigator.push(context, MaterialPageRoute(builder: (_) => CurrencyScreen(
                         wallet: _currencyWallet(),
+                        exchange: kTestExchange.isEmpty ? null : ExchangeClient(kTestExchange, _currencyWallet()),
                         scan: (c) => Navigator.of(c).push<String>(MaterialPageRoute(
                             builder: (_) => QRScanScreen(
                                 title: 'Scan a test payment code',

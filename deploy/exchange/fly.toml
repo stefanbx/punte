@@ -1,0 +1,32 @@
+# The test exchange. Its own app, apart from the public Punte node, so a bug there cannot reach the till.
+# ONE machine only: two would each answer the same payment. Always deploy with --ha=false.
+app = "punte-test-exchange"   # must be unique on Fly; change it if taken
+primary_region = "fra"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  PORT = "8080"
+  PUNTE_EXCHANGE_DIR = "/data"
+  PUNTE_TEST_ISSUER = ""      # the issuer's public address, from: dart run bin/issuer.dart keygen
+
+[mounts]
+  source = "exchange_data"
+  destination = "/data"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "off"  # it must stay awake to answer payments
+  min_machines_running = 1
+
+  [[http_service.checks]]
+    path = "/health"
+    interval = "30s"
+    timeout = "5s"
+    grace_period = "10s"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"

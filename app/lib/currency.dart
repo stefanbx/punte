@@ -338,6 +338,12 @@ class CurrencyLedger {
 /// Adds proof-of-work and broadcasts a signed block: Api.blockProcess in the app.
 typedef Broadcast = Future<Map<String, dynamic>?> Function(Map<String, dynamic> block, String subtype);
 
+/// Sees a payment after it is signed and BEFORE it is broadcast, so it can be written down first.
+typedef OnSigned = Future<void> Function(Map<String, dynamic> block, String hash);
+
+/// What became of a block we signed. [dead] = another block took its place for good; it can never land.
+enum Fate { landed, waiting, dead }
+
 class IncomingPayment {
   final String hash;
   final String from;
@@ -388,11 +394,17 @@ class _Chain {
     return theirs;
   }
 
-  Future<String> _append(String? head, BigInt balance, String link, String subtype) async {
+  Future<String> _append(String? head, BigInt balance, String link, String subtype,
+      [OnSigned? onSigned]) async {
     final rep = head == null ? w.account : (await ledger._load(head, _Budget(1))).representative;
     final signed = w.signStateBlock(
         previous: head ?? zeroHash, representative: rep, balance: balance, link: link);
     final b = LedgerBlock.parse(signed)!;
+    if (onSigned != null) await onSigned(signed, b.hash);
+    return _publish(signed, b, subtype);
+  }
+
+  Future<String> _publish(Map<String, dynamic> signed, LedgerBlock b, String subtype) async {
     final r = await broadcast(signed, subtype);
     if (r?['ok'] != true) throw PaymentRefused('The network refused it: ${r?['error'] ?? 'no answer'}');
     ledger.remember(b);
@@ -401,10 +413,10 @@ class _Chain {
     return b.hash;
   }
 
-  Future<String> pay(String? head, BigInt raw, String to) async {
+  Future<String> pay(String? head, BigInt raw, String to, [OnSigned? onSigned]) async {
     final have = head == null ? BigInt.zero : await ledger.rawAt(head);
     if (raw <= BigInt.zero || have < raw) throw PaymentRefused('Not enough XNO in this account.');
-    return _append(head, have - raw, w.pubOf(to), 'send');
+    return _append(head, have - raw, w.pubOf(to), 'send', onSigned);
   }
 
   Future<void> claim(String hash) async {
@@ -417,25 +429,65 @@ class _Chain {
     await _append(h, have + amount, hash, h == null ? 'open' : 'receive');
   }
 
+  /// Null = plain XNO, not a payment in [c]. Zero cents = a false claim.
+  Future<IncomingPayment?> inspect(TestCurrency c, String hash) async {
+    final b = await ledger._load(hash, _Budget(1));
+    if (b.previous == zeroHash) return null;
+    final before = await ledger._load(b.previous, _Budget(1));
+    if (claimedCents(before.balance - b.balance, c) == 0) return null;
+    final cents = await ledger.worthOf(c, hash, to: w.account);
+    return IncomingPayment(hash, b.account, cents, cents > 0 && await ledger.settled(hash));
+  }
+
   Future<Incoming> scan(TestCurrency c) async {
     final out = Incoming();
-    for (final e in (await ledger.src.receivables(w.account)).entries) {
+    for (final hash in (await ledger.src.receivables(w.account)).keys) {
       try {
-        final b = await ledger._load(e.key, _Budget(1));
-        if (b.previous == zeroHash) continue;
-        final before = await ledger._load(b.previous, _Budget(1));
-        if (claimedCents(before.balance - b.balance, c) == 0) continue; // plain XNO, not our business
-        final cents = await ledger.worthOf(c, e.key, to: w.account);
-        if (cents == 0) {
-          out.fake++;
-        } else {
-          out.real.add(IncomingPayment(e.key, b.account, cents, await ledger.settled(e.key)));
-        }
+        final p = await inspect(c, hash);
+        if (p == null) continue;
+        p.cents == 0 ? out.fake++ : out.real.add(p);
       } on Unverifiable {
         out.unchecked++;
       }
     }
     return out;
+  }
+
+  // Everything this account has already received, kept up to date by reading only what is new.
+  final Set<String> _received = {};
+  String _receivedUpTo = zeroHash;
+
+  Future<bool> hasReceived(String payment) async {
+    final top = await head() ?? zeroHash;
+    final found = <String>{};
+    var cur = top;
+    while (cur != zeroHash && cur != _receivedUpTo) {
+      if (!ledger._blocks.containsKey(cur)) await ledger.src.prefetch(cur);
+      final b = await ledger._load(cur, _Budget(1));
+      if (b.account != w.account) throw Unverifiable('A node answered for the wrong account.');
+      found.add(b.link);
+      cur = b.previous;
+    }
+    // a node that is behind us walks to the start without meeting our mark: still true, just more reading
+    _received.addAll(found);
+    if (cur == _receivedUpTo) _receivedUpTo = top;
+    return _received.contains(payment);
+  }
+
+  Future<Fate> fate(Map<String, dynamic> signed) async {
+    final ours = LedgerBlock.parse(signed)!;
+    var cur = await ledger.src.frontier(w.account) ?? zeroHash;
+    for (var i = 0; i < 500 && cur != zeroHash; i++) {
+      if (cur == ours.hash) return Fate.landed;
+      final b = await ledger._load(cur, _Budget(1));
+      if (b.previous == ours.previous) {
+        // only this key can sign a rival block, so a lying node cannot talk us into paying again
+        final rival = b.account == w.account && b.signedByOwner() && await ledger.settled(cur);
+        return rival ? Fate.dead : Fate.waiting;
+      }
+      cur = b.previous;
+    }
+    return Fate.waiting;
   }
 }
 
@@ -492,7 +544,12 @@ class CurrencyWallet {
     if (to.currency.code != c.code) {
       throw PaymentRefused('That code is for ${to.currency.symbol}, not ${c.symbol}.');
     }
-    if (to.address == address(c)) throw PaymentRefused('That is your own code.');
+    return payTo(c, to.address, cents);
+  }
+
+  Future<String> payTo(TestCurrency c, String to, int cents, {OnSigned? onSigned}) {
+    if (!validAddress(to)) throw PaymentRefused('That is not a valid address.');
+    if (to == address(c)) throw PaymentRefused('That is your own code.');
     if (cents <= 0 || cents > maxCents) throw PaymentRefused('Enter an amount.');
     final ch = _chain(c);
     return ch.locked(() async {
@@ -502,9 +559,25 @@ class CurrencyWallet {
         throw PaymentRefused('You have ${formatCents(held)} ${c.symbol}.');
       }
       final raw = paymentRaw(cents, c, heldCents: held, heldRaw: await ledger.rawAt(h));
-      return ch.pay(h, raw, to.address);
+      return ch.pay(h, raw, to, onSigned);
     });
   }
+
+  // The pieces the exchange (exchange_server.dart) needs one at a time, where a wallet does them in one go.
+
+  Future<Incoming> incoming(TestCurrency c) => _chain(c).scan(c);
+  Future<IncomingPayment?> inspect(TestCurrency c, String hash) => _chain(c).inspect(c, hash);
+  Future<bool> hasReceived(TestCurrency c, String hash) => _chain(c).hasReceived(hash);
+  Future<Fate> fate(TestCurrency c, Map<String, dynamic> signed) => _chain(c).fate(signed);
+
+  Future<void> accept(TestCurrency c, IncomingPayment p) {
+    if (!p.settled) throw PaymentRefused('That payment is not settled yet.');
+    return _chain(c).locked(() => _chain(c).claim(p.hash));
+  }
+
+  /// Send the very same signed block again. Harmless if it already landed: one hash, one payment.
+  Future<void> rebroadcast(TestCurrency c, Map<String, dynamic> signed) =>
+      _chain(c).locked(() => _chain(c)._publish(signed, LedgerBlock.parse(signed)!, 'send'));
 }
 
 /// The issuer's desk. Its key belongs on the issuer's own computer (bin/issuer.dart), never in the app.

@@ -46,8 +46,8 @@ In the app: Wallet → Test currencies → Receive → copy the code. Then:
     dart run bin/issuer.dart redemptions accept
     dart run bin/issuer.dart supply
 
-To return money, a user sends it to `punte-test:978:<issuer address>`. There is no exchange button: to
-swap currencies, the user returns one and the issuer issues the other.
+To return money, a user sends it to `punte-test:978:<issuer address>`. To swap one currency for
+another, run the [test exchange](TEST-EXCHANGE.md).
 
 Use the issuer account for nothing else: any amount it sends ending in 978, 840 or 946 is new money.
 
